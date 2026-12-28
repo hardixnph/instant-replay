@@ -1,0 +1,6 @@
+bin/
+obj/
+.superpowers/
+TestResults/
+*.mp4
+dist/
