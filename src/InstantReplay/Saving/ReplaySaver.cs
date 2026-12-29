@@ -18,7 +18,7 @@ sealed class ReplaySaver
     {
         string folder = Path.Combine(root, app);
         Directory.CreateDirectory(folder);
-        string name = $"Replay_{at:yyyy-MM-dd_HH-mm-ss}";
+        string name = $"{app}-{at:yyyy-MM-dd_HH-mm-ss}";
         string file = Path.Combine(folder, name + ".mp4");
         for (int i = 2; File.Exists(file); i++) file = Path.Combine(folder, $"{name}_{i}.mp4");
         string partial = Path.ChangeExtension(file, ".partial.mp4");
@@ -33,5 +33,17 @@ sealed class ReplaySaver
             try { File.Delete(partial); } catch (IOException) { }
             throw;
         }
+    }
+
+    /// <summary>Tries it out, because some folders exist but cannot be written.</summary>
+    public static bool CanSaveTo(string folder)
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.Create(Path.Combine(folder, Guid.NewGuid().ToString("N")), 1, FileOptions.DeleteOnClose).Dispose();
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 }

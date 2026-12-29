@@ -14,6 +14,7 @@ sealed class AacEncoder : IDisposable
 
     readonly IMFTransform transform;
     readonly int outputSize;
+    byte[] space = [];
 
     public AacEncoder()
     {
@@ -68,7 +69,7 @@ sealed class AacEncoder : IDisposable
             output.Events?.Dispose();
             if (result == NeedMoreInput) return;
             result.CheckError();
-            PacketReady?.Invoke(MediaFoundation.ToPacket(sample) with { IsKey = true });
+            PacketReady?.Invoke(MediaFoundation.ToPacket(sample, ref space) with { IsKey = true });
         }
     }
 

@@ -1,18 +1,50 @@
 namespace InstantReplay.Buffer;
 
-record ReplaySnapshot(IReadOnlyList<EncodedPacket> Video, IReadOnlyList<EncodedPacket> Audio, long Start, long End);
+/// <summary>Footage to save. Its files stay until it is disposed, whatever happens to the buffer.</summary>
+sealed record ReplaySnapshot(IReadOnlyList<StoredPacket> Video, IReadOnlyList<StoredPacket> Audio, long Start, long End) : IDisposable
+{
+    PacketFile[]? files;
 
-/// <summary>The last few minutes of encoded video and audio, in memory.</summary>
-sealed class ReplayBuffer(TimeSpan length)
+    public static ReplaySnapshot Create(List<StoredPacket> video, List<StoredPacket> audio, long start, long end)
+    {
+        PacketFile[] files = [.. video.Concat(audio).Select(p => p.File).Distinct()];
+        foreach (var file in files) file.Use();
+        return new ReplaySnapshot(video, audio, start, end) { files = files };
+    }
+
+    public void Dispose()
+    {
+        foreach (var file in Interlocked.Exchange(ref files, null) ?? []) file.Release();
+    }
+}
+
+/// <summary>
+/// The last few minutes of encoded video and audio. The data is in temporary files, because at high quality it is
+/// gigabytes; only the index is in memory.
+/// </summary>
+sealed class ReplayBuffer : IDisposable
 {
     // A save waits a moment for the encoder, so the start of its window must still be here by then.
     const long SaveMargin = 6 * Clock.Second / 10;
 
     readonly Lock gate = new();
-    readonly LinkedList<List<EncodedPacket>> groups = new(); // each starts with a keyframe
-    readonly Queue<EncodedPacket> audio = new();
-    TimeSpan length = length;
+    readonly string folder;
+    readonly int fileSize;
+    readonly LinkedList<List<StoredPacket>> groups = new(); // each starts with a keyframe
+    readonly Queue<StoredPacket> audio = new();
+    PacketFile? current;
+    TimeSpan length;
+    bool told, needKeyframe = true;
     long bytes, newestVideo = long.MinValue, newestAudio = long.MinValue;
+
+    public ReplayBuffer(TimeSpan length, string folder, int fileSize = 32 << 20)
+    {
+        (this.length, this.folder, this.fileSize) = (length, folder, fileSize);
+        PacketFile.RemoveLeftovers(folder);
+    }
+
+    /// <summary>Raised when footage cannot be written, for example because the drive is full; once until the buffer is cleared.</summary>
+    public event Action<string>? Problem;
 
     public TimeSpan Length
     {
@@ -30,35 +62,51 @@ sealed class ReplayBuffer(TimeSpan length)
 
     public void AddVideo(EncodedPacket packet)
     {
+        string? problem;
         lock (gate)
         {
-            if (packet.IsKey) groups.AddLast([]);
-            if (groups.Last == null) return;
-            groups.Last.Value.Add(packet);
-            bytes += packet.Data.Length;
-            newestVideo = Math.Max(newestVideo, packet.Pts + packet.Duration);
-            Evict();
+            // Nothing after a missing frame can be decoded until the next keyframe.
+            if (needKeyframe && !packet.IsKey) return;
+            var stored = Store(packet, out problem);
+            needKeyframe = stored == null;
+            if (stored != null)
+            {
+                if (packet.IsKey) groups.AddLast([]);
+                groups.Last!.Value.Add(stored);
+                newestVideo = Math.Max(newestVideo, packet.Pts + packet.Duration);
+                Evict();
+            }
         }
+        if (problem != null) Problem?.Invoke(problem);
     }
 
     public void AddAudio(EncodedPacket packet)
     {
+        string? problem;
         lock (gate)
         {
-            audio.Enqueue(packet);
-            bytes += packet.Data.Length;
-            newestAudio = Math.Max(newestAudio, packet.Pts + packet.Duration);
-            Evict();
+            if (Store(packet, out problem) is { } stored)
+            {
+                audio.Enqueue(stored);
+                newestAudio = Math.Max(newestAudio, packet.Pts + packet.Duration);
+                Evict();
+            }
         }
+        if (problem != null) Problem?.Invoke(problem);
     }
 
     public void Clear()
     {
         lock (gate)
         {
+            foreach (var group in groups) foreach (var packet in group) Drop(packet);
+            foreach (var packet in audio) Drop(packet);
             groups.Clear();
             audio.Clear();
-            bytes = 0;
+            current?.Release();
+            current = null;
+            needKeyframe = true;
+            told = false;
             newestVideo = newestAudio = long.MinValue;
         }
     }
@@ -71,14 +119,44 @@ sealed class ReplayBuffer(TimeSpan length)
             long wanted = end - length.Ticks;
             var node = groups.First;
             while (node?.Next != null && node.Next.Value[0].Pts <= wanted) node = node.Next;
-            var video = new List<EncodedPacket>();
+            var video = new List<StoredPacket>();
             for (; node != null; node = node.Next)
                 foreach (var packet in node.Value)
                     if (packet.Pts <= end) video.Add(packet);
             if (video.Count == 0) return null;
             long start = video[0].Pts, stop = Math.Min(end, video[^1].Pts + video[^1].Duration);
-            return new ReplaySnapshot(video, [.. audio.Where(a => a.Pts >= start && a.Pts < stop)], start, stop);
+            return ReplaySnapshot.Create(video, [.. audio.Where(a => a.Pts >= start && a.Pts < stop)], start, stop);
         }
+    }
+
+    StoredPacket? Store(EncodedPacket packet, out string? problem)
+    {
+        problem = null;
+        try
+        {
+            if (current != null && current.Size > 0 && current.Size + packet.Data.Length > fileSize)
+            {
+                current.Release();
+                current = null;
+            }
+            current ??= new PacketFile(folder);
+            long offset = current.Append(packet.Data.Span);
+            current.Use();
+            bytes += packet.Data.Length;
+            return new StoredPacket(current, offset, packet.Data.Length, packet.Pts, packet.Duration, packet.IsKey);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (!told) problem = e.Message;
+            told = true;
+            return null;
+        }
+    }
+
+    void Drop(StoredPacket packet)
+    {
+        bytes -= packet.Length;
+        packet.File.Release();
     }
 
     void Evict()
@@ -88,11 +166,12 @@ sealed class ReplayBuffer(TimeSpan length)
         long oldest = newest - length.Ticks - SaveMargin;
         while (groups.First?.Next != null && groups.First.Next.Value[0].Pts <= oldest)
         {
-            foreach (var packet in groups.First.Value) bytes -= packet.Data.Length;
+            foreach (var packet in groups.First.Value) Drop(packet);
             groups.RemoveFirst();
         }
         long keepAudioFrom = groups.First != null ? Math.Min(groups.First.Value[0].Pts, oldest) : oldest;
-        while (audio.TryPeek(out var first) && first.Pts + first.Duration < keepAudioFrom)
-            bytes -= audio.Dequeue().Data.Length;
+        while (audio.TryPeek(out var first) && first.Pts + first.Duration < keepAudioFrom) Drop(audio.Dequeue());
     }
+
+    public void Dispose() => Clear();
 }

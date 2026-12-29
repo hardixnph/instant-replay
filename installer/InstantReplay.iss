@@ -21,6 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 OutputDir=..\dist
 OutputBaseFilename={#OutputName}
+SetupIconFile=..\assets\app.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

@@ -11,8 +11,11 @@ enum RecorderState { Recording, Paused, Failed }
 sealed class Recorder(Settings settings) : IDisposable
 {
     readonly Lock gate = new();
-    readonly ReplayBuffer buffer = new(TimeSpan.FromMinutes(settings.Minutes));
+    readonly ReplayBuffer buffer = new(TimeSpan.FromMinutes(settings.Minutes), BufferFolder);
     readonly ReplaySaver saver = new();
+    static readonly string BufferFolder =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InstantReplay", "buffer");
+
     Settings settings = settings;
     AudioPipeline? audio;
     VideoPipeline? video;
@@ -38,6 +41,8 @@ sealed class Recorder(Settings settings) : IDisposable
             if (disposed) return;
             StopPipelines();
             buffer.Clear();
+            buffer.Problem -= OnBufferProblem;
+            buffer.Problem += OnBufferProblem;
             size = MainMonitorSize();
             try
             {
@@ -94,7 +99,8 @@ sealed class Recorder(Settings settings) : IDisposable
 
         // The newest frames and sound are still being encoded.
         while (!buffer.HasReached(end) && Clock.Now - end < Clock.Second / 2) await Task.Delay(10).ConfigureAwait(false);
-        var snapshot = buffer.Snapshot(end) ?? throw new InvalidOperationException("Nothing recorded yet");
+        using var footage = buffer.Snapshot(end) ?? throw new InvalidOperationException("Nothing recorded yet");
+        var snapshot = footage;
         VideoFormat format;
         byte[] audioConfig;
         string folder;
@@ -109,6 +115,12 @@ sealed class Recorder(Settings settings) : IDisposable
         string file = await saver.SaveAsync(snapshot, format, audioConfig, folder, app, at).ConfigureAwait(false);
         Log.Info($"saved {TimeSpan.FromTicks(snapshot.End - snapshot.Start).TotalSeconds:0.0} s in {TimeSpan.FromTicks(Clock.Now - end).TotalSeconds:0.0} s: {file}");
         return file;
+    }
+
+    void OnBufferProblem(string problem)
+    {
+        Log.Info($"footage cannot be written: {problem}");
+        StateChanged?.Invoke(State, "Not enough disk space, or the drive has a problem");
     }
 
     VideoPipeline CreateVideo()
@@ -168,6 +180,7 @@ sealed class Recorder(Settings settings) : IDisposable
         {
             disposed = true;
             StopPipelines();
+            buffer.Dispose();
         }
     }
 

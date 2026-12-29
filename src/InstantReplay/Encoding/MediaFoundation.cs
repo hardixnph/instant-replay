@@ -26,15 +26,16 @@ static class MediaFoundation
         return sample;
     }
 
-    public static EncodedPacket ToPacket(IMFSample sample)
+    /// <param name="space">Reused for every packet, because at high quality new ones would pile up in memory.</param>
+    public static EncodedPacket ToPacket(IMFSample sample, ref byte[] space)
     {
         using var buffer = sample.ConvertToContiguousBuffer();
         buffer.Lock(out IntPtr p, out _, out int length);
-        var data = new byte[length];
-        Marshal.Copy(p, data, 0, length);
+        if (space.Length < length) space = new byte[length * 3 / 2];
+        Marshal.Copy(p, space, 0, length);
         buffer.Unlock();
         bool key = sample.GetUInt32(SampleAttributeKeys.CleanPoint, out uint clean).Success && clean != 0;
-        return new EncodedPacket(data, sample.SampleTime, sample.SampleDuration, key);
+        return new EncodedPacket(space.AsMemory(0, length), sample.SampleTime, sample.SampleDuration, key);
     }
 
     public static IMFMediaType VideoType(Size size, int fps)

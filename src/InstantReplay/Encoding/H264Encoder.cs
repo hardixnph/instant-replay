@@ -24,6 +24,7 @@ sealed class H264Encoder : IDisposable
     readonly long frameDuration;
     int inputsWanted;
     bool draining, drainSent, disposed;
+    byte[] space = [];
 
     public H264Encoder(ID3D11Device device, Size size, int fps, int bitrateMbps)
     {
@@ -150,8 +151,8 @@ sealed class H264Encoder : IDisposable
         }
         result.CheckError();
         using var sample = output.Sample;
-        var packet = MediaFoundation.ToPacket(sample);
-        if (SequenceHeader.Length == 0) SequenceHeader = AnnexB.ParameterSets(packet.Data);
+        var packet = MediaFoundation.ToPacket(sample, ref space);
+        if (SequenceHeader.Length == 0) SequenceHeader = AnnexB.ParameterSets(packet.Data.Span);
         PacketReady?.Invoke(packet);
     }
 

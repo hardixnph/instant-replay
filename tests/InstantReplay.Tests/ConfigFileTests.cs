@@ -124,6 +124,25 @@ public class ConfigFileTests : IDisposable
         using var c = Open(@"save_folder = %USERPROFILE%\Clips #1   # comment");
         Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + @"\Clips #1", c.Current.SaveFolder);
     }
+
+    [Theory]
+    [InlineData(@"D:\My clips")]
+    [InlineData(@"D:\Clips # best")]
+    [InlineData(@"D:\It's mine '")]
+    [InlineData(@"D:\Čičak")]
+    [InlineData(@"D:\")]
+    public void ChosenFolder_IsReadBackExactly(string folder)
+    {
+        using (var config = Open())
+        {
+            config.Set("save_folder", folder);
+            config.Set("save_folder", folder); // replacing it again must work too
+            Assert.Equal(folder, config.Current.SaveFolder);
+        }
+        using var again = Open();
+        Assert.Equal(folder, again.Current.SaveFolder);
+        Assert.Null(again.LastProblem);
+    }
 }
 
 public class HotkeyTests

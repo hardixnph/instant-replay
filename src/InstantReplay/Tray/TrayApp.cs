@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using InstantReplay.Config;
+using InstantReplay.Saving;
 using Microsoft.Win32;
 
 namespace InstantReplay.Tray;
@@ -20,6 +21,8 @@ sealed class TrayApp : ApplicationContext
     {
         [RecorderState.Recording] = Dot(Red), [RecorderState.Paused] = Dot(Grey), [RecorderState.Failed] = Dot(Yellow),
     };
+
+    bool choosing;
 
     public TrayApp(ConfigFile config)
     {
@@ -57,6 +60,7 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add(Choices("Quality", "bitrate_mbps", s.BitrateMbps, (15, "Low (15 Mbps)"), (30, "Medium (30 Mbps)"), (50, "High (50 Mbps)")));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open folder", null, (_, _) => { Directory.CreateDirectory(config.Current.SaveFolder); Open(config.Current.SaveFolder); });
+        menu.Items.Add(new ToolStripMenuItem("Choose folder...", null, (_, _) => ChooseFolder()) { ToolTipText = s.SaveFolder, Enabled = !choosing });
         menu.Items.Add("Open config", null, (_, _) => Open(config.FilePath));
         menu.Items.Add(new ToolStripMenuItem("Start with Windows", null, (_, _) => Set("start_with_windows", s.StartWithWindows ? "false" : "true")) { Checked = s.StartWithWindows });
         menu.Items.Add(new ToolStripSeparator());
@@ -71,6 +75,28 @@ sealed class TrayApp : ApplicationContext
         // A value typed into the config file is shown too.
         if (choices.All(c => c.Value != current)) item.DropDownItems.Add(new ToolStripMenuItem($"{current} (config file)") { Checked = true });
         return item;
+    }
+
+    void ChooseFolder()
+    {
+        if (choosing) return;
+        choosing = true;
+        try
+        {
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = "Where should replays be saved?", UseDescriptionForTitle = true, InitialDirectory = config.Current.SaveFolder,
+            };
+            if (dialog.ShowDialog() != DialogResult.OK) return;
+            if (!ReplaySaver.CanSaveTo(dialog.SelectedPath))
+            {
+                Problem("Replays cannot be saved there", "Choose another folder");
+                return;
+            }
+            Set("save_folder", dialog.SelectedPath);
+            toast.Show("Replays are now saved in", config.Current.SaveFolder, Red);
+        }
+        finally { choosing = false; }
     }
 
     void Set(string key, string value)
@@ -174,8 +200,9 @@ sealed class TrayApp : ApplicationContext
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using var pen = new Pen(Color.White, 3);
             using var brush = new SolidBrush(color);
-            g.DrawEllipse(pen, 3, 3, 26, 26);
-            g.FillEllipse(brush, 8, 8, 16, 16);
+            g.DrawArc(pen, 4, 5, 24, 24, 270, 290);
+            g.FillPolygon(Brushes.White, [new PointF(17, 0), new PointF(17, 11), new PointF(9, 5.5f)]);
+            g.FillEllipse(brush, 9, 10, 14, 14);
         }
         return Icon.FromHandle(bitmap.GetHicon());
     }

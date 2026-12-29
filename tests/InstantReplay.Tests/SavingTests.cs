@@ -20,7 +20,7 @@ public class ClipFixture
     public ClipFixture()
     {
         var size = new Size(1280, 720);
-        var buffer = new ReplayBuffer(TimeSpan.FromMinutes(1));
+        var buffer = new ReplayBuffer(TimeSpan.FromMinutes(1), Path.Combine(Path.GetTempPath(), "InstantReplayTests", "clip"));
         using var device = Gpu.CreateDevice();
         using var scaler = new FrameScaler(device, size);
         using var texture = device.CreateTexture2D(new Texture2DDescription(Vortice.DXGI.Format.B8G8R8A8_UNorm, 1280, 720, 1, 1, BindFlags.RenderTarget | BindFlags.ShaderResource));
@@ -72,7 +72,7 @@ public class SavingTests(ClipFixture clip, ITestOutputHelper output) : IClassFix
     {
         var saver = new ReplaySaver();
         var files = await Task.WhenAll(Save(saver), Save(saver));
-        Assert.Equal(["Replay_2026-12-28_16-21-31.mp4", "Replay_2026-12-28_16-21-31_2.mp4"], files.Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase).OrderBy(f => f!.Length));
+        Assert.Equal(["Game-2026-12-28_16-21-31.mp4", "Game-2026-12-28_16-21-31_2.mp4"], files.Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase).OrderBy(f => f!.Length));
         Assert.Equal(2, Directory.GetFiles(Path.Combine(root, "Game")).Length);
     }
 
@@ -122,5 +122,74 @@ public class SavingTests(ClipFixture clip, ITestOutputHelper output) : IClassFix
         string file = await Save(new ReplaySaver(), snapshot: clip.Snapshot with { Audio = [] });
         Assert.Equal("180", TestTools.Probe(file, "v", "nb_frames"));
         Assert.Equal("", TestTools.Probe(file, "a", "codec_name"));
+    }
+
+    /// <summary>A minute of footage at the size of 50 Mbps, made of real frames with filler added.</summary>
+    ReplaySnapshot Long(int seconds, int frameSize, Func<long, bool> hasVideo, Func<long, bool> hasAudio, ReplayBuffer buffer)
+    {
+        const long S = 10_000_000;
+        var frames = clip.Snapshot.Video.Select(p => { var d = new byte[p.Length]; p.Read(d); return d; }).ToArray();
+        var sound = new byte[clip.Snapshot.Audio[50].Length];
+        clip.Snapshot.Audio[50].Read(sound);
+        int a = 0;
+        for (int i = 0; i < seconds * 60; i++)
+        {
+            long time = i * S / 60;
+            byte[] frame = frames[i % 180], data = new byte[Math.Max(frame.Length + 6, frameSize)];
+            frame.CopyTo(data, 0);
+            data.AsSpan(frame.Length).Fill(0xFF);
+            new byte[] { 0, 0, 0, 1, 0x0C }.CopyTo(data, frame.Length);
+            data[^1] = 0x80;
+            if (hasVideo(time / S)) buffer.AddVideo(new EncodedPacket(data, time, S / 60, i % 60 == 0));
+            for (; a * 1024L * S / 48000 <= time; a++)
+                if (hasAudio(time / S)) buffer.AddAudio(new EncodedPacket(sound, a * 1024L * S / 48000, 1024 * S / 48000, true));
+        }
+        return buffer.Snapshot(seconds * S)!;
+    }
+
+    [Fact]
+    public async Task SavingALongClip_NeedsLittleMemory()
+    {
+        using var buffer = new ReplayBuffer(TimeSpan.FromMinutes(5), Path.Combine(root, "buffer"));
+        using var footage = Long(60, 104_000, _ => true, _ => true, buffer);
+        GC.Collect();
+        using var me = System.Diagnostics.Process.GetCurrentProcess();
+        long before = me.PrivateMemorySize64, peak = 0;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var save = Save(new ReplaySaver(), snapshot: footage);
+        while (!save.IsCompleted)
+        {
+            me.Refresh();
+            peak = Math.Max(peak, me.PrivateMemorySize64);
+            await Task.Delay(5);
+        }
+        string file = await save;
+        output.WriteLine($"{new FileInfo(file).Length >> 20} MB saved in {watch.ElapsedMilliseconds} ms, {(peak - before) >> 20} MB more memory");
+        Assert.True(new FileInfo(file).Length > 300 << 20);
+        Assert.True(peak - before < 100 << 20);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ClipWithALongHole_IsSavedWithoutHanging(bool videoMissing, bool audioMissing)
+    {
+        using var buffer = new ReplayBuffer(TimeSpan.FromMinutes(5), Path.Combine(root, "buffer"));
+        static bool Hole(long second) => second is >= 5 and < 25;
+        using var footage = Long(30, 20_000, s => !(videoMissing && Hole(s)), s => !(audioMissing && Hole(s)), buffer);
+        string file = await Save(new ReplaySaver(), snapshot: footage).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.InRange(Seconds(TestTools.Probe(file, "v", "duration")), 29.9, 30.1);
+        Assert.InRange(Seconds(TestTools.Probe(file, "a", "duration")), 29.9, 30.1);
+    }
+
+    [Fact]
+    public void CanSaveTo_NeedsAFolderThatCanBeWritten()
+    {
+        string folder = Path.Combine(root, "new");
+        Assert.True(ReplaySaver.CanSaveTo(folder));
+        Assert.Empty(Directory.GetFileSystemEntries(folder)); // the check leaves nothing behind
+        string file = Path.Combine(root, "file");
+        File.WriteAllText(file, "");
+        Assert.False(ReplaySaver.CanSaveTo(file));
     }
 }

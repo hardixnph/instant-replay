@@ -33,6 +33,14 @@ static class TestTools
         return (b[0], b[1], b[2]);
     }
 
+    public static void Write(string file, List<InstantReplay.Buffer.EncodedPacket> packets, InstantReplay.Saving.VideoFormat format)
+    {
+        using var buffer = new InstantReplay.Buffer.ReplayBuffer(TimeSpan.FromMinutes(10), Path.Combine(Path.GetTempPath(), "InstantReplayTests", "packets"));
+        foreach (var packet in packets) buffer.AddVideo(packet);
+        using var footage = buffer.Snapshot(packets[^1].Pts)!;
+        InstantReplay.Saving.Mp4Writer.Write(file, footage, format, []);
+    }
+
     public static string TempFile(string name)
     {
         string dir = Path.Combine(Path.GetTempPath(), "InstantReplayTests");

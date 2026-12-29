@@ -25,7 +25,7 @@ public class EncoderTests
         long skipped;
         using (var encoder = new H264Encoder(device, output, 60, 30))
         {
-            encoder.PacketReady += packets.Add;
+            encoder.PacketReady += p => packets.Add(p with { Data = p.Data.ToArray() });
             for (int i = 0; i < 180; i++)
             {
                 // One second each of red, green and blue.
@@ -43,7 +43,7 @@ public class EncoderTests
         Assert.Equal([0, 60, 120], packets.Index().Where(p => p.Item.IsKey).Select(p => p.Index));
 
         string file = TestTools.TempFile("colours.mp4");
-        Mp4Writer.Write(file, new ReplaySnapshot(packets, [], packets[0].Pts, packets[^1].Pts), new VideoFormat(output, 60, header), []);
+        TestTools.Write(file, packets, new VideoFormat(output, 60, header));
         Near((255, 0, 0), TestTools.FrameColour(file, 0.5));
         Near((0, 255, 0), TestTools.FrameColour(file, 1.5));
         Near((0, 0, 255), TestTools.FrameColour(file, 2.5));
@@ -64,13 +64,13 @@ public class EncoderTests
         byte[] header;
         using (var encoder = new H264Encoder(device, output, 60, 30))
         {
-            encoder.PacketReady += packets.Add;
+            encoder.PacketReady += p => packets.Add(p with { Data = p.Data.ToArray() });
             for (int i = 0; i < 90; i++) { encoder.Encode(scaler.Convert(texture, new Size(800, 600)), i * 10_000_000L / 60); Thread.Sleep(8); }
             encoder.Drain();
             header = encoder.SequenceHeader;
         }
         string file = TestTools.TempFile("bars.mp4");
-        Mp4Writer.Write(file, new ReplaySnapshot(packets, [], packets[0].Pts, packets[^1].Pts), new VideoFormat(output, 60, header), []);
+        TestTools.Write(file, packets, new VideoFormat(output, 60, header));
         Near((191, 191, 191), TestTools.FrameColour(file, 0.5));
         File.Delete(file);
     }
@@ -88,7 +88,7 @@ public class EncoderTests
         byte[] header;
         using (var encoder = new H264Encoder(device, output, 60, 30))
         {
-            encoder.PacketReady += packets.Add;
+            encoder.PacketReady += p => packets.Add(p with { Data = p.Data.ToArray() });
             for (int i = 0; i < 40; i++)
             {
                 float grey = i % 10 / 10f; // a texture reused too early would show a later grey
@@ -102,7 +102,7 @@ public class EncoderTests
         }
         Assert.Equal(40, packets.Count);
         string file = TestTools.TempFile("burst.mp4");
-        Mp4Writer.Write(file, new ReplaySnapshot(packets, [], packets[0].Pts, packets[^1].Pts), new VideoFormat(output, 60, header), []);
+        TestTools.Write(file, packets, new VideoFormat(output, 60, header));
         foreach (int frame in new[] { 21, 25, 29 })
         {
             int want = frame % 10 * 255 / 10;

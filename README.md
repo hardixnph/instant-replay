@@ -6,7 +6,7 @@ Keeps the last few minutes of your main screen and PC sound, and saves them when
 - **Alt+Shift+F10** turns replay on or off.
 - **Tray icon** (right-click): length, FPS, quality, folder, config, start with Windows. Red is recording, grey is off, yellow is a problem.
 
-Clips go to `Videos\Replays\<game or app>\`.
+Clips go to `Videos\Replays\<game or app>\` and are named after that folder, for example `gta_sa\gta_sa-2026-12-29_14-30-05.mp4`. **Choose folder...** in the tray menu saves them somewhere else.
 
 ## Install
 
@@ -20,7 +20,9 @@ You need 64-bit Windows 11 and a graphics chip with a hardware H.264 encoder. It
 
 Use the tray menu, or choose **Open config**. Changes apply as soon as you save the file (`%APPDATA%\InstantReplay\config.ini`). A mistake in it is reported and the last good value stays.
 
-Memory use is about minutes x Mbps x 15 MB: roughly 2.2 GB for the default 5 minutes at 30 Mbps. Choose a shorter length or lower quality to use less.
+The last minutes are kept in temporary files in `%LOCALAPPDATA%\InstantReplay\buffer`, not in memory. They take about minutes x Mbps x 7.5 MB, so 1.1 GB for the default 5 minutes at 30 Mbps, and recording writes about 13 GB per hour. They are deleted when replay is turned off or the app closes. The app itself uses about 350 MB of memory.
+
+**Game too slow while recording?** Set FPS to 30. Every captured picture costs graphics time, most of it inside Windows. In a test that kept an Intel UHD 770 fully busy, a program running at 79 fps dropped to 67 when recording at 30 fps and to 56 at 60 fps. Lower quality hardly helps.
 
 ## Good to know
 

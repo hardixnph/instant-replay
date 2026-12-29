@@ -14,6 +14,7 @@ static class Mp4Writer
         MediaFoundation.EnsureStarted();
         using var attributes = MediaFactory.MFCreateAttributes(2);
         attributes.Set(TranscodeAttributeKeys.TranscodeContainertype, TranscodeContainerTypeGuids.Mpeg4);
+        // With throttling the writer waits forever when sound or picture is missing for a few seconds.
         attributes.Set(SinkWriterAttributeKeys.DisableThrottling, 1u);
         using var writer = MediaFactory.MFCreateSinkWriterFromURL(path, null, attributes);
 
@@ -33,6 +34,7 @@ static class Mp4Writer
         writer.BeginWriting();
 
         // Both streams in time order, so the file plays back without seeking.
+        var data = new byte[snapshot.Video.Concat(snapshot.Audio).Max(p => p.Length)];
         int a = 0;
         foreach (var packet in snapshot.Video)
         {
@@ -42,9 +44,10 @@ static class Mp4Writer
         while (a < snapshot.Audio.Count) WritePacket(audio, snapshot.Audio[a++]);
         writer.Finalize();
 
-        void WritePacket(int stream, EncodedPacket packet)
+        void WritePacket(int stream, StoredPacket packet)
         {
-            using var sample = MediaFoundation.ToSample(packet.Data, packet.Pts - snapshot.Start, packet.Duration);
+            packet.Read(data);
+            using var sample = MediaFoundation.ToSample(data.AsSpan(0, packet.Length), packet.Pts - snapshot.Start, packet.Duration);
             sample.Set(SampleAttributeKeys.CleanPoint, packet.IsKey ? 1u : 0u);
             writer.WriteSample(stream, sample);
         }

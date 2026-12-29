@@ -10,8 +10,11 @@ using WinRT;
 
 namespace InstantReplay.Capture;
 
-/// <summary>Keeps the newest picture of the main monitor in one texture. Problems restart only the capture session.</summary>
-sealed class ScreenCapture(ID3D11Device device) : IDisposable
+/// <summary>
+/// Hands over every new picture of the main monitor, which is only valid during the call: copying it would cost the
+/// game graphics time. Problems restart only the capture session.
+/// </summary>
+sealed class ScreenCapture(ID3D11Device device, int fps, Action<ID3D11Texture2D, Size> use) : IDisposable
 {
     readonly Lock gate = new();
     readonly IDirect3DDevice winrtDevice = CreateWinRtDevice(device);
@@ -19,9 +22,6 @@ sealed class ScreenCapture(ID3D11Device device) : IDisposable
     Direct3D11CaptureFramePool? pool;
     GraphicsCaptureSession? session;
     SizeInt32 poolSize;
-    ID3D11Texture2D? latest;
-    Size latestSize;
-    long latestAt;
     bool disposed;
     bool restarting;
 
@@ -34,18 +34,6 @@ sealed class ScreenCapture(ID3D11Device device) : IDisposable
     public void Start()
     {
         lock (gate) StartSession();
-    }
-
-    /// <summary>Runs <paramref name="use"/> with the newest picture. False when nothing was captured yet.</summary>
-    public bool UseLatest(Action<ID3D11Texture2D, Size> use, out long arrivedAt)
-    {
-        lock (gate)
-        {
-            arrivedAt = latestAt;
-            if (latest == null) return false;
-            use(latest, latestSize);
-            return true;
-        }
     }
 
     void StartSession()
@@ -66,7 +54,7 @@ sealed class ScreenCapture(ID3D11Device device) : IDisposable
         if (ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired"))
             session.IsBorderRequired = false;
         if (ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "MinUpdateInterval"))
-            session.MinUpdateInterval = TimeSpan.FromMilliseconds(1);
+            session.MinUpdateInterval = TimeSpan.FromSeconds(0.75 / fps); // no more than needed, with room for uneven timing
         session.StartCapture();
         SessionsStarted++;
     }
@@ -89,32 +77,24 @@ sealed class ScreenCapture(ID3D11Device device) : IDisposable
                 if (disposed || sender != pool) return;
                 using var frame = sender.TryGetNextFrame();
                 if (frame == null) return;
-                Keep(frame);
+                Use(frame);
                 if (frame.ContentSize.Width != poolSize.Width || frame.ContentSize.Height != poolSize.Height)
                 {
                     poolSize = frame.ContentSize;
                     sender.Recreate(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, poolSize);
                 }
             }
-            FrameArrived?.Invoke(latestAt);
+            FrameArrived?.Invoke(Clock.Now);
         }
         catch (Exception e) { Restart(e.Message); }
     }
 
-    void Keep(Direct3D11CaptureFrame frame)
+    void Use(Direct3D11CaptureFrame frame)
     {
         var access = frame.Surface.As<IDirect3DDxgiInterfaceAccess>();
-        using var source = new ID3D11Texture2D(access.GetInterface(typeof(ID3D11Texture2D).GUID));
-        var d = source.Description;
-        if (latest == null || latest.Description.Width != d.Width || latest.Description.Height != d.Height)
-        {
-            latest?.Dispose();
-            latest = device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm, d.Width, d.Height, 1, 1,
-                BindFlags.RenderTarget | BindFlags.ShaderResource));
-        }
-        device.ImmediateContext.CopyResource(latest, source);
-        latestSize = new Size(Math.Min((int)d.Width, frame.ContentSize.Width), Math.Min((int)d.Height, frame.ContentSize.Height));
-        latestAt = Clock.Now;
+        using var picture = new ID3D11Texture2D(access.GetInterface(typeof(ID3D11Texture2D).GUID));
+        var d = picture.Description;
+        use(picture, new Size(Math.Min((int)d.Width, frame.ContentSize.Width), Math.Min((int)d.Height, frame.ContentSize.Height)));
     }
 
     void OnClosed(GraphicsCaptureItem sender, object args) => Restart("the monitor went away");
@@ -155,8 +135,6 @@ sealed class ScreenCapture(ID3D11Device device) : IDisposable
             if (disposed) return;
             disposed = true;
             StopSession();
-            latest?.Dispose();
-            latest = null;
             winrtDevice.Dispose();
         }
     }

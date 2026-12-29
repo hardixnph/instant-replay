@@ -13,6 +13,9 @@ sealed class VideoPipeline : IDisposable
     readonly H264Encoder encoder;
     readonly Thread thread;
     readonly int fps;
+    readonly Lock pictureGate = new();
+    ID3D11Texture2D? picture;
+    bool pictureUsed;
     volatile bool stop;
     int reported;
 
@@ -27,7 +30,7 @@ sealed class VideoPipeline : IDisposable
             encoder = new H264Encoder(device, size, fps, bitrateMbps);
             encoder.PacketReady += packetReady;
             encoder.Faulted += Fault;
-            Capture = new ScreenCapture(device);
+            Capture = new ScreenCapture(device, fps, OnPicture);
             Capture.Start();
         }
         catch
@@ -50,6 +53,16 @@ sealed class VideoPipeline : IDisposable
 
     public long SkippedFrames => encoder.SkippedFrames;
 
+    void OnPicture(ID3D11Texture2D texture, Size source)
+    {
+        // A picture the encoder has not been given yet is replaced, so fast screens cannot use up the scaler's textures.
+        lock (pictureGate)
+        {
+            picture = scaler.Convert(texture, source, replaceLast: picture != null && !pictureUsed);
+            pictureUsed = false;
+        }
+    }
+
     void Run()
     {
         try
@@ -60,7 +73,12 @@ sealed class VideoPipeline : IDisposable
             while (!stop)
             {
                 long time = clock.Next();
-                Capture.UseLatest((texture, source) => encoder.Encode(scaler.Convert(texture, source), time), out _);
+                lock (pictureGate)
+                    if (picture != null)
+                    {
+                        encoder.Encode(picture, time);
+                        pictureUsed = true;
+                    }
                 stuck = encoder.SkippedFrames > skippedBefore ? stuck + 1 : 0;
                 skippedBefore = encoder.SkippedFrames;
                 if (stuck > 2 * fps) throw new TimeoutException("The video encoder stopped responding.");

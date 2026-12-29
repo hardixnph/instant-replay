@@ -14,10 +14,10 @@ sealed partial class ConfigFile : IDisposable
         # 30 or 60
         fps = 60
 
-        # Quality in megabits per second: 5 to 50. Memory use is about minutes x this x 15 MB.
+        # Quality in megabits per second: 5 to 50. Disk space used while recording is about minutes x this x 7.5 MB.
         bitrate_mbps = 30
 
-        # Clips go into a folder per game or app inside this one
+        # Clips go into a folder per game or app inside this one. The tray menu can change it too.
         save_folder = %USERPROFILE%\Videos\Replays
 
         # Save the replay / turn replay on or off
@@ -68,6 +68,7 @@ sealed partial class ConfigFile : IDisposable
         lock (gate)
         {
             if (Current.With(key, value) == null) throw new ArgumentException($"{value} is not valid for {key}");
+            if (value.Contains('#') || value.EndsWith('\'')) value = $"\"{value}\""; // or it would be read as a comment or a quote
             var lines = File.ReadAllLines(FilePath).ToList();
             int index = lines.FindIndex(l => LinePattern().Match(l) is { Success: true } m && m.Groups["key"].Value.Equals(key, StringComparison.OrdinalIgnoreCase));
             if (index < 0) lines.Add($"{key} = {value}");
@@ -107,7 +108,7 @@ sealed partial class ConfigFile : IDisposable
             {
                 if (string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#')) continue;
                 var match = LinePattern().Match(line);
-                var next = match.Success ? after.With(match.Groups["key"].Value, match.Groups["value"].Value.Trim('"', '\'')) : null;
+                var next = match.Success ? after.With(match.Groups["key"].Value, Unquote(match.Groups["value"].Value)) : null;
                 if (next == null) problem ??= $"This line in config.ini was ignored: {line.Trim()}";
                 else after = next;
             }
@@ -119,8 +120,10 @@ sealed partial class ConfigFile : IDisposable
     }
 
     // A comment after a value needs a space on both sides of its #, so folder names may contain one.
-    [GeneratedRegex(@"^\s*(?<key>\w+)\s*=\s*(?<value>.*?)\s*(\s#(\s.*)?)?$")]
+    [GeneratedRegex(@"^\s*(?<key>\w+)\s*=\s*(?<value>""[^""]*""|.*?)\s*(\s#(\s.*)?)?$")]
     private static partial Regex LinePattern();
+
+    static string Unquote(string value) => value is ['"', .., '"'] or ['\'', .., '\''] ? value[1..^1] : value;
 
     public void Dispose()
     {

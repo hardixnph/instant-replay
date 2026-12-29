@@ -18,10 +18,8 @@ sealed class FrameScaler : IDisposable
     readonly ID3D11VideoProcessorOutputView?[] outputViews = new ID3D11VideoProcessorOutputView?[PoolSize];
     ID3D11VideoProcessorEnumerator? enumerator;
     ID3D11VideoProcessor? processor;
-    ID3D11VideoProcessorInputView? inputView;
-    IntPtr inputTexture;
     Size inputSize;
-    int next;
+    int last;
 
     public FrameScaler(ID3D11Device device, Size output)
     {
@@ -33,18 +31,21 @@ sealed class FrameScaler : IDisposable
                 BindFlags.RenderTarget | BindFlags.VideoEncoder));
     }
 
-    public ID3D11Texture2D Convert(ID3D11Texture2D bgra, Size source)
+    /// <param name="replaceLast">Writes over the previous result, for when nobody used it.</param>
+    public ID3D11Texture2D Convert(ID3D11Texture2D bgra, Size source, bool replaceLast = false)
     {
-        if (processor == null || inputTexture != bgra.NativePointer || inputSize != source) Configure(bgra, source);
-        int index = next;
-        next = (next + 1) % PoolSize;
+        if (processor == null || inputSize != source) Configure(source);
+        if (!replaceLast) last = (last + 1) % PoolSize;
+        int index = last;
+        using var inputView = videoDevice.CreateVideoProcessorInputView(bgra, enumerator!,
+            new VideoProcessorInputViewDescription { ViewDimension = VideoProcessorInputViewDimension.Texture2D });
         var view = outputViews[index] ??= videoDevice.CreateVideoProcessorOutputView(textures[index], enumerator!,
             new VideoProcessorOutputViewDescription { ViewDimension = VideoProcessorOutputViewDimension.Texture2D });
-        context.VideoProcessorBlt(processor!, view, 0, [new VideoProcessorStream { Enable = true, InputSurface = inputView! }]).CheckError();
+        context.VideoProcessorBlt(processor!, view, 0, [new VideoProcessorStream { Enable = true, InputSurface = inputView }]).CheckError();
         return textures[index];
     }
 
-    void Configure(ID3D11Texture2D bgra, Size source)
+    void Configure(Size source)
     {
         ReleaseProcessor();
         var rate = new Rational(60, 1);
@@ -57,8 +58,6 @@ sealed class FrameScaler : IDisposable
             Usage = VideoUsage.PlaybackNormal,
         });
         processor = videoDevice.CreateVideoProcessor(enumerator, 0);
-        inputView = videoDevice.CreateVideoProcessorInputView(bgra, enumerator,
-            new VideoProcessorInputViewDescription { ViewDimension = VideoProcessorInputViewDimension.Texture2D });
 
         double scale = Math.Min((double)output.Width / source.Width, (double)output.Height / source.Height);
         int w = (int)Math.Round(source.Width * scale) & ~1, h = (int)Math.Round(source.Height * scale) & ~1;
@@ -70,15 +69,14 @@ sealed class FrameScaler : IDisposable
         context.VideoProcessorSetStreamAutoProcessingMode(processor, 0, false);
         context.VideoProcessorSetStreamColorSpace(processor, 0, new VideoProcessorColorSpace { RGB_Range = 0, Nominal_Range = 2 });
         context.VideoProcessorSetOutputColorSpace(processor, new VideoProcessorColorSpace { YCbCr_Matrix = 1, Nominal_Range = 1 });
-        inputTexture = bgra.NativePointer;
         inputSize = source;
     }
 
     void ReleaseProcessor()
     {
         for (int i = 0; i < PoolSize; i++) { outputViews[i]?.Dispose(); outputViews[i] = null; }
-        inputView?.Dispose(); processor?.Dispose(); enumerator?.Dispose();
-        inputView = null; processor = null; enumerator = null;
+        processor?.Dispose(); enumerator?.Dispose();
+        processor = null; enumerator = null;
     }
 
     public void Dispose()

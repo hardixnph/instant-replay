@@ -98,4 +98,26 @@ public class RecorderTests(ITestOutputHelper output) : IDisposable
         Assert.InRange(Length(file), 0.8, 2.2);
         Assert.InRange(int.Parse(TestTools.Probe(file, "v", "nb_frames")), Length(file) * 30 - 2, Length(file) * 30 + 2);
     }
+
+    [Fact]
+    public async Task RecordingAtHighQuality_NeedsLittleMemory()
+    {
+        using var me = System.Diagnostics.Process.GetCurrentProcess();
+        using var r = new Recorder(Settings with { Minutes = 5, BitrateMbps = 50 });
+        r.Start();
+        await Task.Delay(3000); // the graphics driver takes its share at the start
+        me.Refresh();
+        long before = me.PrivateMemorySize64;
+        var pictures = new List<long>();
+        r.Video!.Capture.FrameArrived += t => { lock (pictures) pictures.Add(t); };
+        for (int i = 1; i <= 4; i++)
+        {
+            await Task.Delay(5000);
+            me.Refresh();
+            output.WriteLine($"{i * 5} s: {me.PrivateMemorySize64 >> 20} MB, {(me.PrivateMemorySize64 - before) >> 20} MB more than at the start");
+        }
+        lock (pictures) output.WriteLine($"{pictures.Count / 20.0:0.0} new pictures per second, longest gap {TestTools.MaxGapMs(pictures):0} ms, {r.SkippedFrames} frames skipped");
+        Assert.True(me.PrivateMemorySize64 - before < 50 << 20);
+        output.WriteLine($"clip {new FileInfo(await r.SaveAsync()).Length >> 20} MB");
+    }
 }

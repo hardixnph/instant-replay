@@ -15,7 +15,8 @@ public class CaptureGateTests(ITestOutputHelper output)
         using var a = new Stimulus("--title A --position 60,60 --seconds 60");
         using var b = new Stimulus("--title B --position 1200,300 --seconds 60");
         using var device = Gpu.CreateDevice();
-        using var capture = new ScreenCapture(device);
+        using var scaler = new FrameScaler(device, new Size(2560, 1440));
+        using var capture = new ScreenCapture(device, 60, (texture, source) => scaler.Convert(texture, source));
         var times = Record(capture);
         capture.Start();
         Thread.Sleep(1000);
@@ -40,7 +41,8 @@ public class CaptureGateTests(ITestOutputHelper output)
     {
         using var background = new Stimulus("--title Behind --position 60,60 --seconds 180");
         using var device = Gpu.CreateDevice();
-        using var capture = new ScreenCapture(device);
+        using var scaler = new FrameScaler(device, new Size(2560, 1440));
+        using var capture = new ScreenCapture(device, 60, (texture, source) => scaler.Convert(texture, source));
         var times = Record(capture);
         capture.Start();
         Thread.Sleep(1000);
@@ -79,32 +81,20 @@ public class CaptureGateTests(ITestOutputHelper output)
     public void RecordsPlayableVideo()
     {
         using var stimulus = new Stimulus("--position 60,60 --seconds 30");
-        using var device = Gpu.CreateDevice();
-        using var capture = new ScreenCapture(device);
-        capture.Start();
-        Thread.Sleep(500);
-        var size = capture.SourceSize;
-        using var scaler = new FrameScaler(device, size);
+        var size = new Size(2560, 1440);
         var packets = new List<EncodedPacket>();
         byte[] header;
-        using (var encoder = new H264Encoder(device, size, 60, 30))
+        using (var pipeline = new VideoPipeline(size, 60, 30, p => { lock (packets) packets.Add(p with { Data = p.Data.ToArray() }); }))
         {
-            encoder.PacketReady += packets.Add;
-            long start = Clock.Now;
-            for (int i = 0; i < 600; i++)
-            {
-                long due = start + i * 10_000_000L / 60;
-                while (Clock.Now < due) Thread.Sleep(1);
-                Assert.True(capture.UseLatest((texture, source) => encoder.Encode(scaler.Convert(texture, source), due - start), out _));
-            }
-            encoder.Drain();
-            header = encoder.SequenceHeader;
+            Thread.Sleep(10_000);
+            header = pipeline.SequenceHeader;
+            Assert.Equal(0, pipeline.SkippedFrames);
         }
         string file = TestTools.TempFile("screen.mp4");
-        Mp4Writer.Write(file, new ReplaySnapshot(packets, [], packets[0].Pts, packets[^1].Pts), new VideoFormat(size, 60, header), []);
+        TestTools.Write(file, packets, new VideoFormat(size, 60, header));
         Assert.Equal("h264", TestTools.Probe(file, "v", "codec_name"));
         Assert.Equal("2560,1440", TestTools.Probe(file, "v", "width,height"));
-        Assert.InRange(int.Parse(TestTools.Probe(file, "v", "nb_frames")), 594, 606);
+        Assert.InRange(int.Parse(TestTools.Probe(file, "v", "nb_frames")), 585, 606);
         File.Delete(file);
     }
 
